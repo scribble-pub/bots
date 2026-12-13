@@ -2,13 +2,17 @@ import type { Action } from "@scribble-pub/bot-sdk"
 
 type Point = [number, number]
 
-/** The top-left corner of the die. */
+/** The top-left corner of the first die; the others go in a row to its right. */
 const ORIGIN: Point = [20, 20]
+const SLOT_WIDTH = 120
+/** How many dice the canvas can have, each in a slot of its own. */
+export const MAX_DICE = 6
 const BLACK = 0x000000ff
 const OUTLINE_WIDTH = 2.5
 const PIP_WIDTH = 8
 
-// The same local IDs on every run: one die per room, which a new run puts in place of the old one.
+// The local IDs of a die are its slot's base plus these, so the slot is all the bot needs to know about it.
+const SLOT_IDS = 1000
 const OUTLINE_LAYER = 1
 const PIPS_LAYER = 2
 const OUTLINE_FRAME = 1
@@ -96,29 +100,57 @@ function pips(face: Face, value: number): Point[] {
     ])
 }
 
-function line(localId: number, frameLocalId: number, lineWidth: number, points: Point[]): Action {
+/** Shows a random orientation of the die, for everyone: a random playhead picks any frame with equal odds. */
+export function rollDice(slot: number): Action {
     return {
-        type: "sp.putObject",
-        localId,
-        frameLocalId,
-        objectType: "line.floats",
-        rgba: BLACK,
-        lineWidth,
-        points: points.flatMap(([x, y]) => [ORIGIN[0] + x, ORIGIN[1] + y]),
+        type: "sp.setPlayhead",
+        layerLocalId: slot * SLOT_IDS + PIPS_LAYER,
+        playhead: Math.random(),
     }
 }
 
-/** Draws a die in the top-left corner: its outline, and a roll layer with a frame per orientation above it. */
-export function placeDice(): Action[] {
+/** Takes the die away. */
+export function removeDice(slot: number): Action[] {
+    return [
+        { type: "sp.removeLayer", localId: slot * SLOT_IDS + PIPS_LAYER },
+        { type: "sp.removeLayer", localId: slot * SLOT_IDS + OUTLINE_LAYER },
+    ]
+}
+
+/**
+ * Draws a die in its slot, rolled: its outline, and a layer with a frame per orientation above it. That layer is
+ * `manual`, so it shows the orientation the bot picks, apart from any other die.
+ */
+export function placeDice(slot: number): Action[] {
+    const base = slot * SLOT_IDS
+    const origin: Point = [ORIGIN[0] + (slot - 1) * SLOT_WIDTH, ORIGIN[1]]
+    const line = (
+        localId: number,
+        frameLocalId: number,
+        lineWidth: number,
+        points: Point[],
+    ): Action => ({
+        type: "sp.putObject",
+        localId: base + localId,
+        frameLocalId: base + frameLocalId,
+        objectType: "line.floats",
+        rgba: BLACK,
+        lineWidth,
+        points: points.flatMap(([x, y]) => [origin[0] + x, origin[1] + y]),
+    })
     const frames = orientations()
     const actions: Action[] = [
-        { type: "sp.putLayer", localId: OUTLINE_LAYER, frameLocalIds: [OUTLINE_FRAME] },
         {
             type: "sp.putLayer",
-            localId: PIPS_LAYER,
-            frameLocalIds: frames.map((_, i) => FIRST_PIPS_FRAME + i),
-            animationMode: "roll",
-            position: { at: "above", layerLocalId: OUTLINE_LAYER },
+            localId: base + OUTLINE_LAYER,
+            frameLocalIds: [base + OUTLINE_FRAME],
+        },
+        {
+            type: "sp.putLayer",
+            localId: base + PIPS_LAYER,
+            frameLocalIds: frames.map((_, i) => base + FIRST_PIPS_FRAME + i),
+            animationMode: "manual",
+            position: { at: "above", layerLocalId: base + OUTLINE_LAYER },
         },
         ...OUTLINE.map((points, i) =>
             line(OUTLINE_OBJECT + i, OUTLINE_FRAME, OUTLINE_WIDTH, points),
@@ -132,5 +164,6 @@ export function placeDice(): Action[] {
             )
         })
     })
+    actions.push(rollDice(slot))
     return actions
 }
